@@ -1067,3 +1067,4 @@ export function drawPoplar(ctx, x, y, s, look, seed, t) {
   ctx.restore();
 }
 
+// end of art.js
