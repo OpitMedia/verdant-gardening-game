@@ -509,3 +509,4 @@ export function renderHUD(ctx, world, input, time) {
   drawTools(ctx, world, input, hover);
   drawHints(ctx, world, world.hoveredTile, time);
 }
+// end of ui.js

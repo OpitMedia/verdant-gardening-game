@@ -215,3 +215,4 @@ export const AUDIO = {
   ui: { type: 'sine', freq: 700, dur: 0.06 },
   error: { type: 'sawtooth', freq: 110, dur: 0.15 },
 };
+// end of config.js

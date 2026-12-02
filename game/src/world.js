@@ -452,3 +452,4 @@ export function createWorld() {
     get plantableRows() { return beds.length; },
   };
 }
+// end of world.js

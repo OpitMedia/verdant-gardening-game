@@ -77,3 +77,4 @@ LICENSE                 # MIT
 ## License
 
 MIT License — see [LICENSE](LICENSE).
+<!-- end of README.md -->

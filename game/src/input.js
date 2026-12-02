@@ -104,3 +104,4 @@ export function createInput() {
     },
   };
 }
+// end of input.js

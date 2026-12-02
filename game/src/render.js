@@ -571,3 +571,4 @@ export const Effects = {
   sparkles: spawnSparkles,
   puff: spawnPuff,
 };
+// end of render.js

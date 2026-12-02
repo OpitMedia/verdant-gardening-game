@@ -394,3 +394,4 @@ requestAnimationFrame(loop);
 // A read-only handle for automated play-testing and for anyone who wants to
 // inspect the garden's state from the console.
 window.__verdant = { world, input, get scene() { return scene; }, get time() { return time; } };
+// end of main.js
