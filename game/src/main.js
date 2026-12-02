@@ -1,223 +1,188 @@
 // VERDANT — Seasons of the Hollow
-// Main game loop and scenes (title, garden, pause/overlay).
-// Reads input, advances the world, renders each frame, and handles save/load.
+// Main game loop and scenes (title, garden). Reads input, advances the world,
+// renders each frame and handles save/load.
 
-import { STEP, DAY_SECONDS, DAYS_PER_SEASON, SEASONS, CROPS, CROP_NAMES } from './config.js';
+import { FIELD, HORIZON, SEASONS, CROPS, CROP_NAMES, DAY_SECONDS } from './config.js';
 import { createInput } from './input.js';
-import { createWorld } from './world.js';
-import { renderFrame, getCanvas, getDisplayScale, player } from './render.js';
+import { createWorld, TOOLS } from './world.js';
+import { renderFrame, getCanvas, getCtx, Effects } from './render.js';
+import { renderHUD, hitUI } from './ui.js';
 import { Audio } from './audio.js';
 
 const canvas = getCanvas();
+const ctx = getCtx();
 const input = createInput();
 const world = createWorld();
 
-// ---------------------------------------------------------------------------
-// URL query parameters (demo / screenshot states).
-// The game reads these on load to set up a specific state.
-// Supported:
-//   ?autostart=1        skip the title screen and start in the garden
-//   ?demo=cultivation   tilled beds with planted + watered crops
-//   ?demo=growth        crops at multiple growth stages
-//   ?demo=harvest       mature crops ready to harvest
-//   ?demo=season-summer / ?demo=season-winter  different season
-//   ?day=N              start on a specific calendar day
-// ---------------------------------------------------------------------------
-
-function applyQueryParams() {
-  const params = new URLSearchParams(window.location.search);
-  const demo = params.get('demo');
-  const day = params.get('day');
-  const season = params.get('season');
-  const autostart = params.get('autostart') === '1';
-
-  if (autostart) scene = 'garden';
-
-  if (demo) {
-    const { state, beds } = world;
-    const tile = (c, r) => beds[r][c];
-
-    if (demo === 'cultivation') {
-      // Till + plant + water several beds.
-      const plants = [[0, 0, 'turnip'], [1, 0, 'carrot'], [2, 0, 'cabbage'], [3, 0, 'pumpkin'],
-                      [0, 1, 'turnip'], [1, 1, 'carrot']];
-      for (const [c, r, key] of plants) {
-        const t = tile(c, r);
-        if (!t) continue;
-        t.tilled = true;
-        state.seeds[key] = (state.seeds[key] ?? 0) + 0; // no-op, we plant directly
-        const crop = { ...CROPS[key], key };
-        t.crop = crop;
-        t.stage = 0;
-        t.daysInStage = 0;
-        t.moisture = 100;
-        t.plantedDay = state.day;
-      }
-      state.waterCanWater = state.waterCanCapacity;
-      setMessage('Demo: cultivated beds ready for growth.', 100);
-    } else if (demo === 'growth') {
-      // Crops at stages 1 and 2 (sprout and growing).
-      const plants = [[0, 0, 'turnip', 1], [1, 0, 'carrot', 1], [2, 0, 'cabbage', 2], [3, 0, 'pumpkin', 2],
-                      [0, 1, 'turnip', 2], [1, 1, 'carrot', 2], [2, 1, 'cabbage', 1], [3, 1, 'pumpkin', 1]];
-      for (const [c, r, key, st] of plants) {
-        const t = tile(c, r);
-        if (!t) continue;
-        t.tilled = true;
-        const crop = { ...CROPS[key], key };
-        t.crop = crop;
-        t.stage = st;
-        t.daysInStage = st > 0 ? 0 : 0;
-        t.moisture = 90;
-        t.plantedDay = state.day;
-      }
-      state.waterCanWater = state.waterCanCapacity;
-      setMessage('Demo: crops growing through the stages.', 100);
-    } else if (demo === 'harvest') {
-      // Mature crops (final stage) ready to harvest.
-      const plants = [[0, 0, 'turnip', 3], [1, 0, 'carrot', 3], [2, 0, 'cabbage', 3], [3, 0, 'pumpkin', 3],
-                      [0, 1, 'turnip', 3], [1, 1, 'carrot', 3], [2, 1, 'cabbage', 3], [3, 1, 'pumpkin', 3]];
-      for (const [c, r, key, st] of plants) {
-        const t = tile(c, r);
-        if (!t) continue;
-        t.tilled = true;
-        const crop = { ...CROPS[key], key };
-        t.crop = crop;
-        t.stage = st;
-        t.daysInStage = 0;
-        t.moisture = 60;
-        t.plantedDay = state.day;
-      }
-      state.waterCanWater = state.waterCanCapacity;
-      setMessage('Demo: mature crops ready to harvest.', 100);
-    } else if (demo === 'season-summer') {
-      state.seasonIndex = 1;
-      state.season = SEASONS[1];
-      state.totalDays = 13; // day 1 of summer
-      state.day = 1;
-      setMessage('Demo: summer in the Hollow.', 100);
-    } else if (demo === 'season-winter') {
-      state.seasonIndex = 3;
-      state.season = SEASONS[3];
-      state.totalDays = 37; // day 1 of winter
-      state.day = 1;
-      setMessage('Demo: winter in the Hollow.', 100);
-    }
-  }
-
-  if (day) {
-    const d = parseInt(day, 10);
-    if (!isNaN(d) && d >= 1) {
-      world.state.day = d;
-      world.state.totalDays = d;
-      world.state.seasonIndex = Math.floor((d - 1) / DAYS_PER_SEASON) % SEASONS.length;
-      world.state.season = SEASONS[world.state.seasonIndex];
-    }
-  }
-
-  if (season) {
-    const s = SEASONS.indexOf(season);
-    if (s >= 0) {
-      world.state.seasonIndex = s;
-      world.state.season = SEASONS[s];
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Scene state.
-// ---------------------------------------------------------------------------
-
-let scene = 'title'; // 'title' | 'garden' | 'paused'
+let scene = 'title';
 let time = 0;
 let lastTs = null;
-let started = false;
-let hoveredTile = null;
-let showControls = true;
-let controlsTimer = 300;
+let titleFade = 0;
 
-applyQueryParams();
-
-// Bind input once.
-canvas.addEventListener('mousedown', input.onMouseDown);
+canvas.addEventListener('mousedown', (e) => input.onMouseDown(e, canvas));
 canvas.addEventListener('mouseup', input.onMouseUp);
 canvas.addEventListener('mousemove', (e) => input.onMouseMove(e, canvas));
 window.addEventListener('keydown', input.onKeyDown);
 window.addEventListener('keyup', input.onKeyUp);
+window.addEventListener('blur', () => input.beginFrame());
 
-// Draw the first frame immediately so headless screenshot capture
-// (which fires right after load) sees actual canvas content.
-draw();
-
-function findTileUnderMouse() {
-  const scale = getDisplayScale();
-  const mx = input.mouseX / scale;
-  const my = input.mouseY / scale;
-  return world.tileAt(mx, my);
-}
-
-function setMessage(text, timer) {
-  world.state.message = text;
-  world.state.messageTimer = timer == null ? 100 : timer;
-}
+const params = new URLSearchParams(window.location.search);
+if (params.get('autostart') === '1') scene = 'garden';
 
 // ---------------------------------------------------------------------------
-// Title scene.
+// Painting the title card over the living garden.
 // ---------------------------------------------------------------------------
 
 function drawTitle() {
-  const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  const w = canvas.width, h = canvas.height;
+  const st = world.state;
+  const w = 660, h = 330;
+  const x = (FIELD.width - w) / 2;
+  const y = (FIELD.height - h) / 2 - 26;
+  const a = Math.min(1, titleFade / 0.7);
 
-  // Sky.
-  const grad = ctx.createLinearGradient(0, 0, 0, h * 0.6);
-  grad.addColorStop(0, '#6fa8dc');
-  grad.addColorStop(1, '#ffffff');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
-  ctx.fillStyle = '#e0d0b0';
-  ctx.fillRect(0, h * 0.5, w, h * 0.5);
+  ctx.save();
+  ctx.globalAlpha = 0.34 * a;
+  ctx.fillStyle = 'rgba(18,14,10,1)';
+  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
+  ctx.restore();
+
+  ctx.save();
+  ctx.globalAlpha = a;
+  // parchment card
+  ctx.beginPath();
+  ctx.moveTo(x + 18, y);
+  ctx.lineTo(x + w - 18, y);
+  ctx.lineTo(x + w, y + 18);
+  ctx.lineTo(x + w, y + h - 18);
+  ctx.lineTo(x + w - 18, y + h);
+  ctx.lineTo(x + 18, y + h);
+  ctx.lineTo(x, y + h - 18);
+  ctx.lineTo(x, y + 18);
+  ctx.closePath();
+  const card = ctx.createLinearGradient(x, y, x, y + h);
+  card.addColorStop(0, 'rgba(249,241,222,0.98)');
+  card.addColorStop(1, 'rgba(224,209,178,0.98)');
+  ctx.fillStyle = card;
+  ctx.fill();
+  ctx.strokeStyle = '#8a6a44';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x + 12, y + 12);
+  ctx.lineTo(x + w - 12, y + 12);
+  ctx.lineTo(x + w - 12, y + h - 12);
+  ctx.lineTo(x + 12, y + h - 12);
+  ctx.closePath();
+  ctx.strokeStyle = 'rgba(138,106,68,0.45)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
 
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#5d4037';
-  ctx.font = 'bold 48px system-ui, -apple-system, serif';
-  ctx.fillText('VERDANT', w / 2, h / 2 - 24);
-  ctx.font = '20px system-ui, -apple-system, serif';
-  ctx.fillStyle = '#3e6b2f';
-  ctx.fillText('Seasons of the Hollow', w / 2, h / 2 + 6);
-  ctx.fillStyle = '#558b2f';
-  ctx.font = '14px system-ui, -apple-system, sans-serif';
-  ctx.fillText('A garden that grows with the seasons.', w / 2, h / 2 + 34);
-  ctx.fillStyle = '#a7ad9a';
-  ctx.fillText('Beds  •  Crops  •  Watering can  •  Calendar  •  Harvest', w / 2, h / 2 + 60);
+  ctx.fillStyle = '#3d5732';
+  ctx.font = '700 60px Georgia, "Iowan Old Style", serif';
+  ctx.letterSpacing = '9px';
+  ctx.fillText('VERDANT', FIELD.width / 2, y + 86);
+  ctx.letterSpacing = '0px';
 
-  if (showControls || controlsTimer > 0) {
-    ctx.fillStyle = '#5d4037';
-    ctx.font = '13px system-ui, -apple-system, sans-serif';
-    ctx.fillText('Arrows/WASD move   T till   P plant   W water   H harvest', w / 2, h - 90);
-    ctx.fillText('1-4 choose a seed   S save   L load   M mute audio', w / 2, h - 70);
-    ctx.fillText('Click a bed to tend it.  Press SPACE or click to begin.', w / 2, h - 46);
+  ctx.fillStyle = '#6a5334';
+  ctx.font = 'italic 23px Georgia, "Iowan Old Style", serif';
+  ctx.fillText('Seasons of the Hollow', FIELD.width / 2, y + 122);
+
+  // leaf flourish
+  ctx.strokeStyle = '#6f8f52';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(FIELD.width / 2 - 110, y + 144);
+  ctx.quadraticCurveTo(FIELD.width / 2, y + 158, FIELD.width / 2 + 110, y + 144);
+  ctx.stroke();
+  for (let i = -2; i <= 2; i++) {
+    ctx.beginPath();
+    ctx.ellipse(FIELD.width / 2 + i * 34, y + 148 + Math.abs(i) * 2, 11, 5, i * 0.25, 0, Math.PI * 2);
+    ctx.fillStyle = i % 2 ? '#7ea05c' : '#5f8045';
+    ctx.fill();
   }
 
-  ctx.textAlign = 'start';
+  ctx.fillStyle = '#4a4032';
+  ctx.font = '14.5px "Trebuchet MS", "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('Turn the soil, sow the seed, water and wait for the season to turn.', FIELD.width / 2, y + 186);
+  ctx.fillText('Gather the harvest, fill the Ledger and make the Hollow bloom.', FIELD.width / 2, y + 208);
+
+  const keys = [
+    ['WASD / arrows', 'walk'],
+    ['click / space', 'work the bed'],
+    ['1 - 4', 'hoe, seed, can, basket'],
+    ['Q / E', 'choose a seed'],
+    ['Z', 'rest until dawn'],
+    ['R', 'refill at the well'],
+  ];
+  ctx.font = '12.5px "Trebuchet MS", "Segoe UI", system-ui, sans-serif';
+  keys.forEach((k, i) => {
+    const col = i % 2, row = Math.floor(i / 2);
+    const kx = FIELD.width / 2 - 240 + col * 240;
+    const ky = y + 238 + row * 21;
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#6b5637';
+    ctx.fillText(k[0], kx + 68, ky);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#3f3a30';
+    ctx.fillText(k[1], kx + 80, ky);
+  });
+
+  const bw = 236, bh = 52;
+  const bx = FIELD.width / 2 - bw / 2;
+  const by = y + h - 74;
+  const over = beginRegion
+    && input.mouseX >= beginRegion.x && input.mouseX <= beginRegion.x + beginRegion.w
+    && input.mouseY >= beginRegion.y && input.mouseY <= beginRegion.y + beginRegion.h;
+  ctx.beginPath();
+  ctx.moveTo(bx + 12, by);
+  ctx.lineTo(bx + bw - 12, by);
+  ctx.lineTo(bx + bw, by + 12);
+  ctx.lineTo(bx + bw, by + bh - 12);
+  ctx.lineTo(bx + bw - 12, by + bh);
+  ctx.lineTo(bx + 12, by + bh);
+  ctx.lineTo(bx, by + bh - 12);
+  ctx.lineTo(bx, by + 12);
+  ctx.closePath();
+  ctx.fillStyle = over ? '#5f8045' : '#4d6d39';
+  ctx.fill();
+  ctx.strokeStyle = '#37502a';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = '#fdf7e6';
+  ctx.font = '600 19px "Trebuchet MS", "Segoe UI", system-ui, sans-serif';
+  ctx.fillText(over ? 'Begin  →' : 'Begin', FIELD.width / 2, by + 33);
+  ctx.textAlign = 'left';
+  ctx.restore();
 }
 
 // ---------------------------------------------------------------------------
-// Game loop.
+// The loop
 // ---------------------------------------------------------------------------
+
+function setMessage(text, timer) {
+  world.state.message = text;
+  world.state.messageTimer = timer == null ? 130 : timer;
+}
+
+function beginGame() {
+  scene = 'garden';
+  Audio.start();
+  Audio.play('ui');
+  setMessage('Your garden awaits. Turn the soil to begin.', 160);
+}
+
+function currentTile() {
+  const scale = canvas.getBoundingClientRect().width / FIELD.width || 1;
+  return world.tileAt(input.mouseX, input.mouseY);
+}
 
 function updateGarden(dt) {
   world.update(dt);
+  const st = world.state;
+  const p = st.player;
 
-  // Seasonal fanfare when a new season begins.
-  if (world.state.seasonJustChanged) {
-    Audio.start();
-    Audio.play('season');
-  }
-
-  // Continuous movement.
   const actions = input.actions;
-  const speed = 260;
   let vx = 0, vy = 0;
   if (actions.has('left')) vx -= 1;
   if (actions.has('right')) vx += 1;
@@ -225,116 +190,207 @@ function updateGarden(dt) {
   if (actions.has('down')) vy += 1;
   const len = Math.hypot(vx, vy);
   if (len > 0) {
-    vx = (vx / len) * speed * dt;
-    vy = (vy / len) * speed * dt;
-    player.x = Math.min(Math.max(player.x + vx, 30), canvas.width - 30);
-    player.y = Math.min(Math.max(player.y + vy, 130), canvas.height - 60);
-    player.walking = (player.walking + 1) % 120;
-    player.dir = Math.abs(vx) > Math.abs(vy) ? (vx > 0 ? 'right' : 'left') : player.dir;
+    vx = (vx / len) * 210 * dt;
+    vy = (vy / len) * 210 * dt;
+    p.x = Math.min(Math.max(p.x + vx, 26), FIELD.width - 26);
+    p.y = Math.min(Math.max(p.y + vy, HORIZON + 70), FIELD.height - 168);
+    p.walking = (p.walking + 1) % 140;
+    p.dir = Math.abs(vx) > Math.abs(vy) ? (vx > 0 ? 'right' : 'left') : (vy > 0 ? 'down' : 'up');
+  } else {
+    p.walking = 0;
   }
+  p.tool = st.selectedTool;
 
-  hoveredTile = findTileUnderMouse();
+  world.hoveredTile = currentTile();
 
-  // Click interaction.
-  if (input.mouseJustDown && hoveredTile) {
+  // A click first asks the HUD what was hit, then the beds.
+  if (input.mouseJustDown) {
     Audio.start();
-    world.interact(hoveredTile);
+    const hit = hitUI(input.mouseX, input.mouseY);
+    if (hit) {
+      handleUi(hit);
+    } else {
+      const tile = world.hoveredTile;
+      // The well refills the can when the keeper clicks it.
+      if (Math.hypot(input.mouseX - 398, input.mouseY - 646) < 52) {
+        world.refillCan();
+        Audio.play('water');
+      } else if (tile) {
+        const before = st.lastAction;
+        const ok = world.useTool(st.selectedTool, tile);
+        if (!ok) Audio.play('error');
+        else {
+          if (st.lastAction === 'water') {
+            Effects.drops(tile.x + FIELD_TILE_HALF(), tile.y + FIELD_TILE_HALF());
+            Audio.play('water');
+          } else if (st.lastAction === 'till') Audio.play('till');
+          else if (st.lastAction === 'plant') { Effects.puff(tile.x + FIELD_TILE_HALF(), tile.y + FIELD_TILE_HALF()); Audio.play('plant'); }
+          else if (st.lastAction === 'harvest') {
+            Effects.sparkles(tile.x + FIELD_TILE_HALF(), tile.y + FIELD_TILE_HALF(), '#ffe08a');
+            Audio.play('harvest');
+          }
+          void before;
+        }
+      }
+    }
+  }
+}
+
+function FIELD_TILE_HALF() { return 50; }
+
+function handleUi(hit) {
+  const st = world.state;
+  switch (hit.action) {
+    case 'begin':
+      beginGame();
+      Audio.play('ui');
+      break;
+    case 'selectCrop': {
+      st.selectedCrop = hit.payload;
+      st.selectedTool = 'seed';
+      Audio.play('ui');
+      setMessage(`Sowing ${CROPS[hit.payload].name}.`, 90);
+      break;
+    }
+    case 'buySeed':
+      if (world.buySeed(hit.payload)) Audio.play('coin');
+      else Audio.play('error');
+      break;
+    case 'selectTool': {
+      if (hit.payload === 'rest') { doRest(); break; }
+      st.selectedTool = hit.payload;
+      Audio.play('ui');
+      setMessage(`Holding the ${TOOLS.find((t) => t.id === hit.payload)?.name ?? 'tool'}.`, 90);
+      break;
+    }
+    case 'sell':
+      if (world.sellAll() > 0) { Audio.play('coin'); Effects.sparkles(st.player.x, st.player.y - 70, '#ffd97a'); }
+      else Audio.play('error');
+      break;
+    case 'deliver':
+      if (world.claimOrder()) { Audio.play('coin'); Effects.sparkles(st.player.x, st.player.y - 70, '#b9e6a0'); }
+      else Audio.play('error');
+      break;
+    case 'upgrade':
+      if (world.buyUpgrade(hit.payload)) Audio.play('coin');
+      else Audio.play('error');
+      break;
+  }
+}
+
+function doRest() {
+  Audio.start();
+  world.advanceDay();
+  Audio.play('day');
+}
+
+function handleKey(action) {
+  const st = world.state;
+  if (scene === 'title') {
+    if (action === 'interact' || action === 'tool1' || action === 'rest') beginGame();
+    return;
+  }
+  switch (action) {
+    case 'till': case 'plant': case 'water': case 'harvest': {
+      Audio.start();
+      const t = world.hoveredTile;
+      const ok = t ? world.useTool(action === 'till' ? 'hoe' : action === 'plant' ? 'seed' : action === 'water' ? 'can' : 'basket', t) : false;
+      if (ok) {
+        if (action === 'water') { Effects.drops(t.x + 50, t.y + 50); Audio.play('water'); }
+        else if (action === 'till') Audio.play('till');
+        else if (action === 'plant') { Effects.puff(t.x + 50, t.y + 50); Audio.play('plant'); }
+        else { Effects.sparkles(t.x + 50, t.y + 50, '#ffe08a'); Audio.play('harvest'); }
+      } else Audio.play('error');
+      break;
+    }
+    case 'tool1': st.selectedTool = 'hoe'; Audio.play('ui'); break;
+    case 'tool2': st.selectedTool = 'seed'; Audio.play('ui'); break;
+    case 'tool3': st.selectedTool = 'can'; Audio.play('ui'); break;
+    case 'tool4': st.selectedTool = 'basket'; Audio.play('ui'); break;
+    case 'prevSeed': case 'nextSeed': {
+      const i = CROP_NAMES.indexOf(st.selectedCrop);
+      const n = (i + (action === 'nextSeed' ? 1 : CROP_NAMES.length - 1)) % CROP_NAMES.length;
+      st.selectedCrop = CROP_NAMES[n];
+      Audio.play('ui');
+      setMessage(`Sowing ${CROPS[st.selectedCrop].name}.`, 90);
+      break;
+    }
+    case 'rest': doRest(); break;
+    case 'refill': {
+      const p = st.player;
+      if (Math.hypot(p.x - 398, p.y - 646) < 150) { world.refillCan(); Audio.play('water'); }
+      else { setMessage('The well is by the beds — walk there to refill.', 130); Audio.play('error'); }
+      break;
+    }
+    case 'interact': {
+      Audio.start();
+      const t = world.hoveredTile;
+      if (t) {
+        const ok = world.useTool(st.selectedTool, t);
+        if (!ok) Audio.play('error');
+        else {
+          if (st.lastAction === 'water') { Effects.drops(t.x + 50, t.y + 50); Audio.play('water'); }
+          else if (st.lastAction === 'till') Audio.play('till');
+          else if (st.lastAction === 'plant') { Effects.puff(t.x + 50, t.y + 50); Audio.play('plant'); }
+          else { Effects.sparkles(t.x + 50, t.y + 50, '#ffe08a'); Audio.play('harvest'); }
+        }
+      }
+      break;
+    }
+    case 'save': world.save(); Audio.play('ui'); break;
+    case 'load': if (world.load()) Audio.play('ui'); else Audio.play('error'); break;
+    case 'mute': {
+      const on = Audio.toggle();
+      setMessage(on ? 'Sound on.' : 'Sound muted.', 90);
+      break;
+    }
   }
 }
 
 function draw() {
-  renderFrame(time, world, input, hoveredTile, Audio.enabled);
-  if (scene === 'title') drawTitle();
+  renderFrame(time, world, input, world.hoveredTile, Audio.enabled);
+  if (scene === 'garden') renderHUD(ctx, world, input, time);
+  else {
+    // The Begin button is a real control: expose it to the click handler.
+    const w = 660, h = 330;
+    const x = (FIELD.width - w) / 2;
+    const y = (FIELD.height - h) / 2 - 26;
+    const bw = 236, bh = 52;
+    beginRegion = { x: FIELD.width / 2 - bw / 2, y: y + h - 74, w: bw, h: bh, action: 'begin' };
+    drawTitle();
+  }
 }
+
+let beginRegion = null;
 
 function loop(ts) {
   if (!lastTs) lastTs = ts;
-  const dt = Math.min((ts - lastTs) / 1000, 0.1);
+  const dt = Math.min((ts - lastTs) / 1000, 0.08);
   lastTs = ts;
   time += dt;
+  titleFade = Math.min(1, titleFade + dt);
 
-  // Dispatch one-shot actions from keys pressed during the previous frame.
-  const movement = new Set(['left', 'right', 'up', 'down']);
-  for (const action of input.justActions) {
-    if (movement.has(action)) continue;
-    handleKey(action);
-  }
+  for (const action of input.justActions) handleKey(action);
 
-  if (controlsTimer > 0) controlsTimer -= 1;
-  if (controlsTimer <= 0) showControls = false;
-
-  if (scene === 'garden') {
+  if (scene === 'title') {
+    if (input.mouseJustDown) {
+      Audio.start();
+      const r = beginRegion;
+      if (r && input.mouseX >= r.x && input.mouseX <= r.x + r.w && input.mouseY >= r.y && input.mouseY <= r.y + r.h) beginGame();
+    }
+  } else {
     updateGarden(dt);
   }
+
   draw();
-
-  // Clear just-pressed state for the next frame.
   input.beginFrame();
-
   requestAnimationFrame(loop);
 }
 
-// ---------------------------------------------------------------------------
-// Public API: start / action handling from title & overlay.
-// ---------------------------------------------------------------------------
-
-export function beginGame() {
-  scene = 'garden';
-  Audio.start();
-  Audio.play('ui');
-  setMessage('Your garden awaits.', 100);
-}
-
-export function handleKey(action) {
-  if (scene === 'title') {
-    if (action === 'interact') beginGame();
-    return;
-  }
-  if (scene !== 'garden') return;
-
-  switch (action) {
-    case 'till': case 'plant': case 'water': case 'harvest': {
-      Audio.start();
-      const t = hoveredTile;
-      if (t) {
-        const ok = action === 'till' ? world.till(t)
-          : action === 'plant' ? world.plant(t)
-          : action === 'water' ? world.water(t)
-          : world.harvest(t);
-        if (!ok) Audio.play('error');
-      } else {
-        Audio.play('error');
-      }
-      break;
-    }
-    case 'selectTurnip': case 'selectCarrot': case 'selectCabbage': case 'selectPumpkin': {
-      world.state.selectedCrop = {
-        selectTurnip: 'turnip', selectCarrot: 'carrot',
-        selectCabbage: 'cabbage', selectPumpkin: 'pumpkin',
-      }[action];
-      Audio.play('ui');
-      setMessage(`Selected ${CROPS[world.state.selectedCrop].name}.`, 60);
-      break;
-    }
-    case 'nextDay': {
-      Audio.start();
-      world.advanceDay();
-      Audio.play('day');
-      break;
-    }
-    case 'interact': {
-      if (hoveredTile) {
-        Audio.start();
-        world.interact(hoveredTile);
-      }
-      break;
-    }
-  }
-}
-
-// Expose for tests / external drive.
 export { world, input, scene, Audio };
 export { getCanvas };
-
-// Kick off the render loop immediately.
 requestAnimationFrame(loop);
+
+// A read-only handle for automated play-testing and for anyone who wants to
+// inspect the garden's state from the console.
+window.__verdant = { world, input, get scene() { return scene; }, get time() { return time; } };

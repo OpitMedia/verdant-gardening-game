@@ -1,6 +1,8 @@
 // VERDANT — Seasons of the Hollow
 // Procedural audio via the Web Audio API. No external files; everything is
-// synthesized on first user gesture so it works offline.
+// synthesized on the first user gesture so the game works offline.
+
+import { AUDIO } from './config.js';
 
 let audioCtx = null;
 
@@ -12,21 +14,44 @@ function ensureCtx() {
   return audioCtx;
 }
 
-function playTone(def, when) {
+function playTone(def, when, gainScale = 1) {
   const ctx = ensureCtx();
   if (!ctx) return;
   const t = when === undefined ? ctx.currentTime : when;
-  const osc = ctx.createOscillator();
+  const freqs = Array.isArray(def.freq) ? def.freq : [def.freq];
+  freqs.forEach((f, i) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = def.type || 'sine';
+    osc.frequency.setValueAtTime(f, t + i * 0.05);
+    gain.gain.setValueAtTime(0.11 * gainScale, t + i * 0.05);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + i * 0.05 + def.dur);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t + i * 0.05);
+    osc.stop(t + i * 0.05 + def.dur + 0.02);
+  });
+}
+
+// A short filtered noise burst, used for the hoe and the watering can.
+function playNoise(dur, freq, gainScale = 1) {
+  const ctx = ensureCtx();
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  const len = Math.floor(ctx.sampleRate * dur);
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.value = freq;
   const gain = ctx.createGain();
-  const freq = Array.isArray(def.freq) ? def.freq[Math.floor(Math.random() * def.freq.length)] : def.freq;
-  osc.type = def.type || 'sine';
-  osc.frequency.setValueAtTime(freq, t);
-  gain.gain.setValueAtTime(0.12, t);
-  gain.gain.exponentialRampToValueAtTime(0.001, t + def.dur);
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-  osc.start(t);
-  osc.stop(t + def.dur);
+  gain.gain.setValueAtTime(0.16 * gainScale, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(filter); filter.connect(gain); gain.connect(ctx.destination);
+  src.start(t);
 }
 
 export const Audio = {
@@ -34,41 +59,20 @@ export const Audio = {
   started: false,
   start() {
     ensureCtx();
-    if (audioCtx && audioCtx.state === 'suspended') {
-      audioCtx.resume();
-    }
+    if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
     this.started = true;
   },
   play(eventName) {
     if (!this.enabled || !this.started) return;
-    const def = {
-      plant: { type: 'triangle', freq: 520, dur: 0.12 },
-      water: { type: 'sine', freq: 330, dur: 0.09 },
-      harvest: { type: 'square', freq: [660, 880], dur: 0.15 },
-      till: { type: 'sawtooth', freq: 220, dur: 0.1 },
-      day: { type: 'triangle', freq: [520, 660, 780], dur: 0.2 },
-      season: { type: 'triangle', freq: [440, 550, 660, 880], dur: 0.4 },
-      ui: { type: 'sine', freq: 700, dur: 0.06 },
-      error: { type: 'sawtooth', freq: 110, dur: 0.15 },
-    }[eventName];
-    if (def) playTone(def);
+    const def = AUDIO[eventName];
+    if (!def) return;
+    if (eventName === 'till') playNoise(0.16, 900);
+    else if (eventName === 'water') playNoise(0.24, 2600, 0.8);
+    else playTone(def);
   },
   season() {
     if (!this.enabled || !this.started) return;
-    const ctx = ensureCtx();
-    const t = ctx.currentTime;
-    [440, 550, 660, 880].forEach((f, i) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(f, t);
-      gain.gain.setValueAtTime(0.10, t);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(t);
-      osc.stop(t + 0.5);
-    });
+    playTone(AUDIO.season);
   },
   toggle() {
     this.enabled = !this.enabled;

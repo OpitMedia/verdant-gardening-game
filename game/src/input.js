@@ -1,6 +1,8 @@
 // VERDANT — Seasons of the Hollow
 // Keyboard and mouse input. Normalises keys into named actions and tracks
-// the tile under the mouse cursor for click/tooltip interaction.
+// the cursor in logical game pixels so the HUD and the beds share one space.
+
+import { FIELD } from './config.js';
 
 export const KEY_ACTIONS = {
   // movement
@@ -8,59 +10,57 @@ export const KEY_ACTIONS = {
   KeyA: 'left', KeyD: 'right', KeyW: 'up', KeyS: 'down',
   // actions
   Space: 'interact',
+  Enter: 'interact',
   KeyT: 'till',
   KeyP: 'plant',
   KeyW: 'water',
   KeyH: 'harvest',
-  // seed selection 1-4
-  Digit1: 'selectTurnip', Digit2: 'selectCarrot', Digit3: 'selectCabbage', Digit4: 'selectPumpkin',
-  Numpad1: 'selectTurnip', Numpad2: 'selectCarrot', Numpad3: 'selectCabbage', Numpad4: 'selectPumpkin',
-  // season advance (debug / quick test)
-  KeyN: 'nextDay',
-};
-
-export const CROP_BY_SELECT = {
-  selectTurnip: 'turnip',
-  selectCarrot: 'carrot',
-  selectCabbage: 'cabbage',
-  selectPumpkin: 'pumpkin',
+  KeyZ: 'rest',
+  KeyR: 'refill',
+  KeyS: 'save',
+  KeyL: 'load',
+  KeyM: 'mute',
+  KeyQ: 'prevSeed',
+  KeyE: 'nextSeed',
+  // tools 1-4
+  Digit1: 'tool1', Digit2: 'tool2', Digit3: 'tool3', Digit4: 'tool4',
+  Numpad1: 'tool1', Numpad2: 'tool2', Numpad3: 'tool3', Numpad4: 'tool4',
 };
 
 export function createInput() {
   const pressed = new Set();
   const justPressed = new Set();
-  const justReleased = new Set();
-  let mouseX = 0;
-  let mouseY = 0;
+  let mouseX = FIELD.width / 2;
+  let mouseY = FIELD.height / 2;
   let mouseDown = false;
   let mouseJustDown = false;
   let mouseJustUp = false;
+  let clickX = 0;
+  let clickY = 0;
 
   function onKeyDown(event) {
     if (pressed.has(event.code)) return;
     pressed.add(event.code);
     justPressed.add(event.code);
-    // Only prevent default for game actions so the page still scrolls elsewhere.
-    if (KEY_ACTIONS[event.code] || event.code === 'KeyR') event.preventDefault();
+    if (KEY_ACTIONS[event.code]) event.preventDefault();
   }
 
   function onKeyUp(event) {
     pressed.delete(event.code);
-    justReleased.add(event.code);
-    event.preventDefault();
   }
 
   function onMouseMove(event, canvas) {
     const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
-    mouseX = (event.clientX - rect.left) * scaleX;
-    mouseY = (event.clientY - rect.top) * scaleY;
+    mouseX = (event.clientX - rect.left) * (FIELD.width / rect.width);
+    mouseY = (event.clientY - rect.top) * (FIELD.height / rect.height);
   }
 
-  function onMouseDown() {
+  function onMouseDown(event, canvas) {
+    if (canvas) onMouseMove(event, canvas);
     mouseDown = true;
     mouseJustDown = true;
+    clickX = mouseX;
+    clickY = mouseY;
   }
 
   function onMouseUp() {
@@ -70,32 +70,22 @@ export function createInput() {
 
   function beginFrame() {
     justPressed.clear();
-    justReleased.clear();
     mouseJustDown = false;
     mouseJustUp = false;
-  }
-
-  function isPressed(code) {
-    return pressed.has(code);
-  }
-
-  function wasPressed(code) {
-    return justPressed.has(code);
-  }
-
-  function wasReleased(code) {
-    return justReleased.has(code);
   }
 
   return {
     onKeyDown, onKeyUp, onMouseMove, onMouseDown, onMouseUp,
     beginFrame,
-    isPressed, wasPressed, wasReleased,
+    isPressed: (code) => pressed.has(code),
+    wasPressed: (code) => justPressed.has(code),
     get mouseX() { return mouseX; },
     get mouseY() { return mouseY; },
     get mouseDown() { return mouseDown; },
     get mouseJustDown() { return mouseJustDown; },
     get mouseJustUp() { return mouseJustUp; },
+    get clickX() { return clickX; },
+    get clickY() { return clickY; },
     get actions() {
       const out = new Set();
       for (const code of pressed) {
